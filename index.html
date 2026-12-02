@@ -3,109 +3,287 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Chatbot ai</title>
+  <meta name="color-scheme" content="light">
+  <title>Chatbot AI</title>
   <style>
+    :root {
+      font: 16px system-ui, sans-serif;
+      color: #20352f;
+      background: #f5f5ef;
+    }
+    * { box-sizing: border-box; }
     body {
-      font: 17px system-ui;
-      margin: 48px auto;
-      padding: 0 24px;
-      max-width: 840px;
-      background: #f5f3ef;
-      color: #202823;
+      min-height: 100svh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 1.5rem;
     }
-
+    main {
+      width: min(100%, 28rem);
+      text-align: center;
+    }
     h1 {
-      font-size: 36px;
+      font-size: 1.25rem;
+      font-weight: 550;
+      letter-spacing: -.025em;
+      margin: 0 0 2.75rem;
     }
-
+    .voice {
+      --voice-level: 0;
+      isolation: isolate;
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: clamp(10rem, 45vw, 13rem);
+      aspect-ratio: 1;
+      margin: 0 auto;
+      border-radius: 50%;
+      background: radial-gradient(
+        circle at 29% 23%, #e7f3bd 0, #b9d7a5 26%,
+        #6fa494 56%, #38665f 84%, #2b514d 100%
+      );
+      box-shadow: inset 0 0 2rem #214c4640, 0 1rem 3rem #25453a2e;
+      transition: transform 150ms ease-out;
+      transform: scale(calc(1 + var(--voice-level) * .1));
+    }
+    .voice::before {
+      content: "";
+      position: absolute;
+      inset: -.55rem;
+      border: 1px solid #507c715c;
+      border-radius: inherit;
+      pointer-events: none;
+    }
+    .voice[data-state="connecting"]::before {
+      animation: breathe 2s ease-in-out infinite;
+    }
+    @keyframes breathe {
+      50% { opacity: .25; transform: scale(1.08); }
+    }
+    .wave {
+      display: flex;
+      align-items: center;
+      gap: .34rem;
+    }
+    .wave span {
+      width: .28rem;
+      height: 2.65rem;
+      border-radius: 1rem;
+      background: #f7faea;
+      transform: scaleY(calc(var(--rest) + var(--voice-level) * var(--gain)));
+      transition: transform 130ms ease-out;
+    }
+    .wave span:nth-child(1), .wave span:nth-child(5) { --rest: .18; --gain: .34; }
+    .wave span:nth-child(2), .wave span:nth-child(4) { --rest: .33; --gain: .53; }
+    .wave span:nth-child(3) { --rest: .47; --gain: .68; }
+    #status {
+      margin: 2.1rem auto 1.15rem;
+      min-height: 1.5em;
+      max-width: 25rem;
+      color: #42574e;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .controls {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: .65rem;
+    }
     button {
-      padding: 12px 20px;
-      border-radius: 9px;
-      border: 1px solid #8b9d91;
-      margin: 5px;
+      padding: .73rem 1.4rem;
+      min-height: 2.75rem;
+      border-radius: 2rem;
+      border: 1px solid transparent;
+      background: #214b3d;
+      color: #fff;
       font: inherit;
       cursor: pointer;
     }
-
-    button:disabled {
-      opacity: .45;
-      cursor: default;
+    button:disabled { opacity: .45; cursor: default; }
+    button.secondary { color: #273f36; background: transparent; border-color: #9caea3; }
+    :focus-visible { outline: 2px solid #24785e; outline-offset: 3px; }
+    #audio { width: min(100%, 19rem); margin: 1.15rem auto 0; }
+    dialog {
+      width: min(26rem, calc(100% - 2rem));
+      max-height: calc(100svh - 2rem);
+      padding: 1.65rem;
+      border: 1px solid #aebbb1;
+      border-radius: 1.2rem;
+      background: #fbfcf8;
+      color: #20352f;
+      box-shadow: 0 1.5rem 4rem #10281d35;
     }
-
-    #start {
-      background: #244d3b;
-      color: white;
-    }
-
-    section {
-      background: white;
-      padding: 24px;
-      border-radius: 14px;
-      margin: 20px 0;
-    }
-
-    small {
-      display: block;
-      color: #5b635e;
-      line-height: 1.5;
-    }
-
-    pre {
-      white-space: pre-wrap;
-      max-height: 260px;
-      overflow: auto;
-      font-size: 13px;
-    }
-
-    audio {
+    dialog::backdrop { background: #182b236b; }
+    dialog h2 { margin: 0 0 .7rem; font-size: 1.25rem; font-weight: 600; }
+    dialog p { line-height: 1.5; color: #42574e; }
+    dialog label { display: block; margin: 1rem 0; }
+    dialog input[type="password"] {
       width: 100%;
+      margin-top: .35rem;
+      border: 1px solid #879b8e;
+      border-radius: .4rem;
+      background: #fff;
+      padding: .65rem;
+      font: inherit;
     }
-
-    #status {
-      font-weight: 600;
-    }
-
-    label {
-      display: block;
-      margin: 16px 0;
+    dialog .controls { justify-content: flex-end; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before {
+        animation: none !important;
+        transition: none !important;
+      }
+      .voice { --voice-level: 0 !important; }
     }
   </style>
 </head>
 <body>
-  <h1>Chatbot ai</h1>
-  <p>GPT-Live · Gleam · Luna backend</p>
-  <h2>Work in progress!</h2>
+  <main>
+    <h1>Chatbot AI</h1>
+    <div class="voice" id="voice" data-state="ready" aria-hidden="true">
+      <div class="wave"><span></span><span></span><span></span><span></span><span></span></div>
+    </div>
+    <p id="status" role="status">Ready</p>
+    <div class="controls">
+      <button type="button" id="start">Start</button>
+      <button type="button" id="stop" class="secondary" disabled>End</button>
+    </div>
+    <audio id="audio" controls autoplay hidden></audio>
+  </main>
 
-  <!--
-    Local prototype. Audio goes to OpenAI during a live session.
-    Separate audio tracks and event logs are saved on this computer.
-    No physical TTL output or calibrated MEG timing.
-  -->
+  <dialog id="pilot-access" aria-labelledby="pilot-heading">
+    <form id="pilot-form">
+      <h2 id="pilot-heading">Before you start</h2>
+      <p>Audio goes to OpenAI during the conversation. When you end, both audio tracks upload to private study storage.</p>
+      <label>Pilot token
+        <input type="password" id="pilot-token" autocomplete="off" spellcheck="false" required>
+      </label>
+      <label>
+        <input type="checkbox" id="consent" required>
+        I agree to record this test conversation.
+      </label>
+      <div class="controls">
+        <button type="button" id="cancel" class="secondary">Cancel</button>
+        <button type="submit">Start conversation</button>
+      </div>
+    </form>
+  </dialog>
 
-  <label>
-    <input type="checkbox" id="consent">
-    I am ready to record a test conversation.
-  </label>
-
-  <button id="start">Start conversation</button>
-  <button id="stop" disabled>Stop &amp; save</button>
-  <button id="marker" disabled>Simulate marker 7</button>
-  <button id="backup" disabled>Download event backup</button>
-
-  <p id="status" role="status">Ready</p>
-  <small id="location"></small>
-  <audio id="audio" controls autoplay></audio>
-
-  <section>
-    <h2>Conversation</h2>
+  <div hidden>
+    <button type="button" id="marker" disabled>Simulate marker 7</button>
+    <button type="button" id="backup" disabled>Download event backup</button>
+    <span id="location"></span>
     <div id="transcript"></div>
-  </section>
-
-  <section>
-    <h2>Event log</h2>
     <pre id="log"></pre>
-  </section>
+  </div>
 
   <script src="./app.js"></script>
+  <script>
+    (() => {
+      const start = document.getElementById('start');
+      const stop = document.getElementById('stop');
+      const status = document.getElementById('status');
+      const dialog = document.getElementById('pilot-access');
+      const form = document.getElementById('pilot-form');
+      const token = document.getElementById('pilot-token');
+      const audio = document.getElementById('audio');
+      const voice = document.getElementById('voice');
+
+      let approvedClick = false;
+      let animationFrame = 0;
+      let audioContext;
+      let level = 0;
+      const monitored = new Map();
+      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+      function releaseMeter() {
+        cancelAnimationFrame(animationFrame);
+        animationFrame = 0;
+        for (const { source } of monitored.values()) source.disconnect();
+        monitored.clear();
+        level = 0;
+        voice.style.removeProperty('--voice-level');
+      }
+
+      function sampleVoice() {
+        if (!audioContext || audioContext.state === 'closed' || reducedMotion.matches) {
+          releaseMeter();
+          return;
+        }
+        const microphone = typeof mic === 'undefined' ? undefined : mic;
+        const streams = new Set([microphone, audio.srcObject].filter(
+          (stream) => stream?.getAudioTracks().some((track) => track.readyState === 'live')
+        ));
+        for (const [stream, { source }] of monitored) {
+          if (streams.has(stream)) continue;
+          source.disconnect();
+          monitored.delete(stream);
+        }
+        for (const stream of streams) {
+          if (monitored.has(stream)) continue;
+          const source = audioContext.createMediaStreamSource(stream);
+          const analyser = audioContext.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+          monitored.set(stream, { source, analyser, samples: new Uint8Array(analyser.fftSize) });
+        }
+        let peak = 0;
+        for (const { analyser, samples } of monitored.values()) {
+          analyser.getByteTimeDomainData(samples);
+          let energy = 0;
+          for (const sample of samples) energy += ((sample - 128) / 128) ** 2;
+          peak = Math.max(peak, Math.sqrt(energy / samples.length));
+        }
+        level += (Math.min(1, peak * 5) - level) * .28;
+        voice.style.setProperty('--voice-level', level.toFixed(3));
+        animationFrame = requestAnimationFrame(sampleVoice);
+      }
+
+      function updateView() {
+        const message = status.textContent;
+        audio.hidden = !message.startsWith('Press Play');
+        const active = !stop.disabled;
+        voice.dataset.state = active ? 'active' : message.startsWith('Connecting') ? 'connecting' : 'ready';
+        if (!active) releaseMeter();
+        else if (!animationFrame && audioContext && !reducedMotion.matches) {
+          animationFrame = requestAnimationFrame(sampleVoice);
+        }
+      }
+
+      start.addEventListener('click', (event) => {
+        if (approvedClick || start.textContent.trim() !== 'Start') return;
+        event.stopImmediatePropagation();
+        if (!dialog.open) dialog.showModal();
+      }, { capture: true });
+
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        token.value = token.value.trim();
+        if (!token.value) {
+          token.focus();
+          return;
+        }
+        if (!reducedMotion.matches && window.AudioContext) {
+          audioContext ||= new AudioContext();
+          audioContext.resume().catch(() => {});
+        }
+        dialog.close();
+        approvedClick = true;
+        start.click();
+        approvedClick = false;
+        token.value = '';
+      });
+
+      document.getElementById('cancel').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => { token.value = ''; });
+      const observer = new MutationObserver(updateView);
+      observer.observe(status, { childList: true, subtree: true, characterData: true });
+      observer.observe(start, { attributes: true, attributeFilter: ['disabled'] });
+      observer.observe(stop, { attributes: true, attributeFilter: ['disabled'] });
+      reducedMotion.addEventListener('change', updateView);
+      updateView();
+    })();
+  </script>
 </body>
 </html>
