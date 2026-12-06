@@ -1,8 +1,8 @@
 const $ = (id) => document.getElementById(id);
 
+const API_BASE = 'https://915sb0z4hl.execute-api.us-east-2.amazonaws.com';
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const LOG_TAIL = 18;
-const FLUSH_EVERY_MS = 1000;
-const FLUSH_POLL_MS = 30;
 const AUDIO_SLICE_MS = 1000;
 const CLOSE_WAIT_MS = 10_000;
 const MAX_SESSION_MS = 600_000;
@@ -20,21 +20,23 @@ let peer;
 let dataChannel;
 let mic;
 let run;
+let pilotToken;
+// Set only after session.started. The startup watchdog checks this timer.
+let sessionTimer;
+let saving = false;
+let canRetryUpload = false;
+const recordings = new Map();
+const uploadedTracks = new Set();
 
 const recorders = [];
 const allEvents = [];
-const pending = [];
-const audioJobs = [];
 const transcripts = new Map();
 
-let flushing = false;
 let closing = false;
 let finishing = false;
 let closed = false;
 let failed = false;
 let timeoutId;
-// Set only after session.started. The startup watchdog treats a missing timer as "never started."
-let sessionTimer;
 
 function setStatus(message) {
   $('status').textContent = message;
@@ -49,7 +51,6 @@ function log(type, detail = {}) {
     detail,
   };
   allEvents.push(row);
-  pending.push(row);
 
   $('log').textContent = allEvents
     .slice(-LOG_TAIL)
@@ -57,76 +58,91 @@ function log(type, detail = {}) {
     .join('\n');
 }
 
-async function post(path, data, binary = false) {
-  const res = await fetch(path, {
+async function post(path, data) {
+  const response = await fetch(API_BASE + path, {
     method: 'POST',
     headers: {
-      'Content-Type': binary ? 'application/octet-stream' : 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${pilotToken}`,
     },
-    body: binary ? data : JSON.stringify(data),
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(35_000),
   });
-  const result = await res.json();
-  if (!res.ok) throw Error(result.error || `HTTP ${res.status}`);
+  const result = await response.json();
+  if (!response.ok) {
+    throw Error(result.error || `Request failed (HTTP ${response.status}).`);
+  }
   return result;
 }
 
-async function flush() {
-  // if (flushing || !run || !pending.length) return;
-
-  // flushing = true;
-  // const batch = pending.splice(0);
-  // try {
-  //   await post(`/api/run/${run}/events`, batch);
-  // } catch (err) {
-  //   pending.unshift(...batch);
-  //   failed = true;
-  //   setStatus(`Log save failed: ${err.message}. Use event backup.`);
-  // } finally {
-  //   flushing = false;
-  // }
-}
-
-function fileExtension(mime) {
-  if (mime.includes('webm')) return 'webm';
-  if (mime.includes('ogg')) return 'ogg';
-  return 'mp4';
-}
-
 function record(stream, name) {
+  if (recorders.some((track) => track.name === name)) return;
   const mime = AUDIO_MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
-  if (!mime) throw Error('No supported audio recorder; use current Chrome.');
+  if (!mime) throw Error('No supported audio recorder. Try Chrome.');
 
-  const ext = fileExtension(mime);
-  const rec = new MediaRecorder(stream, { mimeType: mime });
-  let sequence = 0;
-  let job = Promise.resolve();
-
-  rec.addEventListener('dataavailable', (event) => {
-    if (!event.data.size) return;
-
-    const seq = sequence++;
-    job = job.then(() => post(`/api/run/${run}/audio/${name}/${seq}/${ext}`, event.data, true));
-    // Observe rejections immediately; retain the rejecting chain for final validation.
-    job.catch((err) => {
-      failed = true;
-      setStatus(`Audio save failed: ${err.message}. Stop and inspect recordings.`);
-    });
-    audioJobs.push(job);
+  const recorder = new MediaRecorder(stream, { mimeType: mime });
+  const chunks = [];
+  const contentType = mime.split(';')[0];
+  const collected = new Promise((resolve) => {
+    recorder.addEventListener('stop', () => {
+      resolve(new Blob(chunks, { type: contentType }));
+    }, { once: true });
   });
-
-  rec.addEventListener('error', () => {
+  recorder.addEventListener('dataavailable', ({ data }) => {
+    if (data.size) chunks.push(data);
+  });
+  recorder.addEventListener('error', () => {
     failed = true;
     log('recorder.error', { name });
   });
+  recorder.start(AUDIO_SLICE_MS);
+  recorders.push({ name, recorder, collected });
+  log('recorder.started', { name, mime, settings: stream.getAudioTracks()[0].getSettings() });
+}
 
-  rec.start(AUDIO_SLICE_MS);
-  recorders.push(rec);
-  log('recorder.started', {
-    name,
-    mime,
-    settings: stream.getAudioTracks()[0].getSettings(),
-    timing: 'Independent recorder start; not a MEG/acoustic timestamp',
-  });
+async function uploadRecordings() {
+  if (saving) return;
+  saving = true;
+  $('start').disabled = true;
+  setStatus('Uploading recordings…');
+
+  try {
+    const pendingTracks = [...recordings].filter(([name]) => !uploadedTracks.has(name));
+    const tracks = Object.fromEntries(pendingTracks.map(([name, blob]) => [name, blob.type]));
+    const { uploads } = await post('/recordings/upload', { run, tracks });
+    const results = await Promise.allSettled(pendingTracks.map(async ([name, blob]) => {
+      const upload = uploads[name];
+      const form = new FormData();
+      for (const [field, value] of Object.entries(upload.fields)) form.append(field, value);
+      form.append('file', blob);
+      const response = await fetch(upload.url, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!response.ok) throw Error(`S3 returned HTTP ${response.status}.`);
+      uploadedTracks.add(name);
+      recordings.delete(name);
+    }));
+    const errors = results.filter((result) => result.status === 'rejected');
+    if (errors.length) throw Error(errors[0].reason.message);
+
+    canRetryUpload = false;
+    pilotToken = undefined;
+    const count = uploadedTracks.size;
+    const closure = closed ? 'Session close confirmed.' : 'Session close unconfirmed.';
+    const recordingStatus = count === 2 && !failed
+      ? 'Both recordings saved to S3.'
+      : `Incomplete recording. ${count} audio file(s) saved to S3.`;
+    setStatus(`${recordingStatus} ${closure}`);
+  } catch (err) {
+    canRetryUpload = true;
+    setStatus(`Upload failed: ${err.message} Keep this tab open and click Retry audio upload.`);
+  } finally {
+    saving = false;
+    $('start').textContent = canRetryUpload ? 'Retry audio upload' : 'Reload for next run';
+    $('start').disabled = false;
+  }
 }
 
 function appendTranscript(event) {
@@ -148,7 +164,7 @@ function appendTranscript(event) {
 function onRemoteTrack(event) {
   try {
     const stream = new MediaStream([event.track]);
-    // record(stream, 'chatbot'); # removed for voice only pilot
+    record(stream, 'chatbot');
     const audio = $('audio');
     audio.srcObject = stream;
     audio.play().catch((err) => {
@@ -237,37 +253,31 @@ async function finish(reason) {
   log('local.session.finished', { reason, final_usage_confirmed: closed });
 
   // Stop recorders before closing their source tracks, and wait for final data chunks.
-  await Promise.all(recorders.map((rec) => new Promise((resolve) => {
-    if (rec.state === 'inactive') {
-      resolve();
-      return;
+  await Promise.all(recorders.map(async ({ name, recorder, collected }) => {
+    if (recorder.state !== 'inactive') recorder.stop();
+    const blob = await collected;
+    if (blob.size > MAX_AUDIO_BYTES) {
+      failed = true;
+      log('recording.too_large', { name, bytes: blob.size });
+    } else if (blob.size) {
+      recordings.set(name, blob);
     }
-    rec.addEventListener('stop', resolve, { once: true });
-    rec.stop();
-  })));
+  }));
 
   mic?.getTracks().forEach((track) => track.stop());
   dataChannel?.close();
   peer?.close();
   $('audio').srcObject = null;
 
-  const saves = await Promise.allSettled(audioJobs);
-  if (saves.some((result) => result.status === 'rejected')) failed = true;
-
-  while (flushing) {
-    await new Promise((resolve) => setTimeout(resolve, FLUSH_POLL_MS));
-  }
-  await flush();
-
-  setStatus(failed
-    ? 'Stopped with save errors. Inspect recordings and download event backup.'
-    : closed
-      ? 'Stopped and saved. Final API close confirmed.'
-      : 'Stopped and saved locally. Final API close NOT confirmed.');
   $('backup').disabled = false;
-  // Reload is deliberate: avoids mixing runs and events after partially failed startup.
-  $('start').textContent = 'Reload for next run';
-  $('start').disabled = false;
+  if (reason !== 'startup_failed' && recordings.size) {
+    await uploadRecordings();
+  } else {
+    pilotToken = undefined;
+    setStatus('Stopped. No audio uploaded for this run.');
+    $('start').textContent = 'Reload for next run';
+    $('start').disabled = false;
+  }
 }
 
 function stop() {
@@ -286,6 +296,10 @@ function stop() {
 }
 
 async function start() {
+  if (canRetryUpload) {
+    await uploadRecordings();
+    return;
+  }
   if (run) {
     location.reload();
     return;
@@ -295,25 +309,29 @@ async function start() {
     return;
   }
 
+  const tokenInput = $('pilot-token');
+  pilotToken = tokenInput.value.trim();
+  if (!pilotToken) {
+    setStatus('A pilot token is required.');
+    return;
+  }
+
+  tokenInput.value = '';
   $('start').disabled = true;
   setStatus('Connecting…');
 
   try {
-    // if (!window.MediaRecorder) {
-    //   throw Error('Use a browser supporting MediaRecorder, such as current Chrome.');
-    // }
+    if (!window.MediaRecorder) {
+      throw Error('Use a browser supporting MediaRecorder, such as current Chrome.');
+    }
 
-    // run = (await post('/api/run', {})).run;
-    const pilotToken = window.prompt('Enter your pilot token')?.trim();
-    if (!pilotToken) throw Error('A pilot token is required.');
-    
     run = crypto.randomUUID();
-    $('location').textContent = `Voice only pilot`;
+    $('location').textContent = `Run ID ${run}`;
     $('backup').disabled = false;
     log('local.run.created', { run });
 
     mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-    // record(mic, 'participant'); # removed for voice only pilot
+    record(mic, 'participant');
 
     peer = new RTCPeerConnection();
     peer.addEventListener('track', onRemoteTrack);
@@ -328,24 +346,9 @@ async function start() {
     await waitForIceGathering(peer);
 
     log('api.session.requested');
-    // const result = await post( `/api/run/${run}/session`, {
-    //   sdp: peer.localDescription.sdp,
-    // });
-    const response = await fetch(
-      'https://915sb0z4hl.execute-api.us-east-2.amazonaws.com/session',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${pilotToken}`,
-        },
-        body: JSON.stringify({ sdp: peer.localDescription.sdp }),
-      }
-    );
-    const result = await response.json();
-    if (!response.ok) {
-      throw Error(result.error || `Session request failed (${response.status})`);
-    }
+    const result = await post('/session', {
+      sdp: peer.localDescription.sdp,
+    });
     log('api.session.created', { id: result.session.id });
     await peer.setRemoteDescription({ type: 'answer', sdp: result.transport.sdp });
 
@@ -379,7 +382,7 @@ function downloadBackup() {
 }
 
 function warnIfUnsaved(event) {
-  if (run && !finishing) {
+  if ((run && !finishing) || saving || canRetryUpload) {
     event.preventDefault();
     event.returnValue = 'Stop and save first.';
   }
@@ -390,4 +393,3 @@ $('stop').onclick = stop;
 $('marker').onclick = markManualTrigger;
 $('backup').onclick = downloadBackup;
 window.addEventListener('beforeunload', warnIfUnsaved);
-setInterval(flush, FLUSH_EVERY_MS);
