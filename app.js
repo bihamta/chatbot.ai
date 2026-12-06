@@ -30,7 +30,9 @@ const uploadedTracks = new Set();
 
 const recorders = [];
 const allEvents = [];
-const transcripts = new Map();
+// const transcripts = new Map();
+const transcriptFragments = [];
+
 
 let closing = false;
 let finishing = false;
@@ -130,7 +132,9 @@ async function uploadRecordings() {
 
     canRetryUpload = false;
     pilotToken = undefined;
-    const count = uploadedTracks.size;
+    // const count = uploadedTracks.size;
+    const count = ['participant', 'chatbot']
+      .filter((name) => uploadedTracks.has(name)).length;
     const closure = closed ? 'Session close confirmed.' : 'Session close unconfirmed.';
     const recordingStatus = count === 2 && !failed
       ? 'Both recordings saved to S3.'
@@ -147,19 +151,40 @@ async function uploadRecordings() {
 }
 
 function appendTranscript(event) {
-  const isDelta = event.type === 'session.input_transcript.delta'
-    || event.type === 'session.output_transcript.delta';
-  if (!isDelta) return;
+  const speaker = {
+    'session.input_transcript.delta': 'Participant',
+    'session.output_transcript.delta': 'Chatbot',
+  }[event.type];
 
-  const speaker = event.type.includes('input_') ? 'Participant' : 'Chatbot';
-  let paragraph = transcripts.get(speaker);
-  if (!paragraph) {
-    paragraph = document.createElement('p');
-    paragraph.textContent = `${speaker}: `;
-    transcripts.set(speaker, paragraph);
-    $('transcript').append(paragraph);
+  if (!speaker || typeof event.delta !== 'string' || !event.delta) return;
+
+  transcriptFragments.push({
+    speaker,
+    text: event.delta,
+    startMs: Number.isFinite(event.start_ms)
+      ? event.start_ms
+      : (transcriptFragments.at(-1)?.startMs ?? 0),
+  });
+}
+
+function buildTranscript() {
+  const ordered = [...transcriptFragments].sort((a, b) => a.startMs - b.startMs);
+  const turns = [];
+
+  for (const fragment of ordered) {
+    const previous = turns.at(-1);
+
+    if (previous?.speaker === fragment.speaker) {
+      previous.text += fragment.text;
+    } else {
+      turns.push({ speaker: fragment.speaker, text: fragment.text });
+    }
   }
-  paragraph.textContent += event.delta || '';
+
+  return turns
+    .filter(({ text }) => text.trim())
+    .map(({ speaker, text }) => `${speaker}: ${text.trim()}`)
+    .join('\n');
 }
 
 function onRemoteTrack(event) {
@@ -271,6 +296,12 @@ async function finish(reason) {
   $('audio').srcObject = null;
 
   $('backup').disabled = false;
+  const transcript = buildTranscript();
+  if (transcript) {
+    recordings.set('transcript', new Blob([transcript + '\n'], {
+      type: 'text/plain',
+    }));
+  }
   if (reason !== 'startup_failed' && recordings.size) {
     await uploadRecordings();
   } else {
