@@ -98,7 +98,7 @@ function record(stream, name) {
     log('recorder.error', { name });
   });
   // recorder.start(AUDIO_SLICE_MS);
-  recorder.start():
+  recorder.start();
   recorders.push({ name, recorder, collected });
   log('recorder.started', { name, mime, settings: stream.getAudioTracks()[0].getSettings() });
 }
