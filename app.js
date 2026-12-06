@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const API_BASE = 'https://915sb0z4hl.execute-api.us-east-2.amazonaws.com';
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const LOG_TAIL = 18;
-const AUDIO_SLICE_MS = 1000;
+// const AUDIO_SLICE_MS = 1000;
 const CLOSE_WAIT_MS = 10_000;
 const MAX_SESSION_MS = 600_000;
 const STARTUP_WAIT_MS = 20_000;
@@ -95,7 +95,8 @@ function record(stream, name) {
     failed = true;
     log('recorder.error', { name });
   });
-  recorder.start(AUDIO_SLICE_MS);
+  // recorder.start(AUDIO_SLICE_MS);
+  recorder.start():
   recorders.push({ name, recorder, collected });
   log('recorder.started', { name, mime, settings: stream.getAudioTracks()[0].getSettings() });
 }
