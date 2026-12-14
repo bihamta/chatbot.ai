@@ -229,6 +229,7 @@ function onConnectionState() {
 function showSessionCountdown() {
   const display = $('session-countdown');
   clearInterval(countdownInterval);
+  if (!display || !Number.isFinite(sessionEndsAt)) return;
   display.hidden = false;
 
   function update() {
@@ -244,7 +245,8 @@ function showSessionCountdown() {
 
 function hideSessionCountdown() {
   clearInterval(countdownInterval);
-  $('session-countdown').hidden = true;
+  const display = $('session-countdown');
+  if (display) display.hidden = true;
 }
 
 function onDataMessage({ data }) {
