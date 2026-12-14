@@ -3,7 +3,6 @@ const $ = (id) => document.getElementById(id);
 const API_BASE = 'https://915sb0z4hl.execute-api.us-east-2.amazonaws.com';
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const LOG_TAIL = 18;
-// const AUDIO_SLICE_MS = 1000;
 const CLOSE_WAIT_MS = 10_000;
 const MAX_SESSION_MS = 600_000;
 const STARTUP_WAIT_MS = 20_000;
@@ -20,7 +19,8 @@ let peer;
 let dataChannel;
 let mic;
 let run;
-let pilotToken;
+let uploadToken;
+let sessionEndsAt;
 // Set only after session.started. The startup watchdog checks this timer.
 let sessionTimer;
 let saving = false;
@@ -30,9 +30,8 @@ const uploadedTracks = new Set();
 
 const recorders = [];
 const allEvents = [];
-// const transcripts = new Map();
 const transcriptFragments = [];
-
+const transcriptEventIds = new Set();
 
 let closing = false;
 let finishing = false;
@@ -60,12 +59,12 @@ function log(type, detail = {}) {
     .join('\n');
 }
 
-async function post(path, data) {
+async function post(path, data, token) {
   const response = await fetch(API_BASE + path, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${pilotToken}`,
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(35_000),
@@ -97,7 +96,6 @@ function record(stream, name) {
     failed = true;
     log('recorder.error', { name });
   });
-  // recorder.start(AUDIO_SLICE_MS);
   recorder.start();
   recorders.push({ name, recorder, collected });
   log('recorder.started', { name, mime, settings: stream.getAudioTracks()[0].getSettings() });
@@ -112,7 +110,7 @@ async function uploadRecordings() {
   try {
     const pendingTracks = [...recordings].filter(([name]) => !uploadedTracks.has(name));
     const tracks = Object.fromEntries(pendingTracks.map(([name, blob]) => [name, blob.type]));
-    const { uploads } = await post('/recordings/upload', { run, tracks });
+    const { uploads } = await post('/recordings/upload', { run, tracks }, uploadToken);
     const results = await Promise.allSettled(pendingTracks.map(async ([name, blob]) => {
       const upload = uploads[name];
       const form = new FormData();
@@ -131,15 +129,16 @@ async function uploadRecordings() {
     if (errors.length) throw Error(errors[0].reason.message);
 
     canRetryUpload = false;
-    pilotToken = undefined;
-    // const count = uploadedTracks.size;
-    const count = ['participant', 'chatbot']
-      .filter((name) => uploadedTracks.has(name)).length;
+    uploadToken = undefined;
+    const audioCount = Number(uploadedTracks.has('participant')) + Number(uploadedTracks.has('chatbot'));
     const closure = closed ? 'Session close confirmed.' : 'Session close unconfirmed.';
-    const recordingStatus = count === 2 && !failed
+    const recordingStatus = audioCount === 2 && !failed
       ? 'Both recordings saved to S3.'
-      : `Incomplete recording. ${count} audio file(s) saved to S3.`;
-    setStatus(`${recordingStatus} ${closure}`);
+      : `Incomplete recording. ${audioCount} audio file(s) saved to S3.`;
+    const transcriptStatus = uploadedTracks.has('transcript')
+      ? 'Transcript saved to S3.'
+      : 'No transcript was received.';
+    setStatus(`${recordingStatus} ${transcriptStatus} ${closure}`);
   } catch (err) {
     canRetryUpload = true;
     setStatus(`Upload failed: ${err.message} Keep this tab open and click Retry audio upload.`);
@@ -151,13 +150,15 @@ async function uploadRecordings() {
 }
 
 function appendTranscript(event) {
-  const speaker = {
-    'session.input_transcript.delta': 'Participant',
-    'session.output_transcript.delta': 'Chatbot',
-  }[event.type];
+  const isDelta = event.type === 'session.input_transcript.delta'
+    || event.type === 'session.output_transcript.delta';
+  if (!isDelta || typeof event.delta !== 'string' || !event.delta) return;
+  if (typeof event.event_id === 'string' && event.event_id) {
+    if (transcriptEventIds.has(event.event_id)) return;
+    transcriptEventIds.add(event.event_id);
+  }
 
-  if (!speaker || typeof event.delta !== 'string' || !event.delta) return;
-
+  const speaker = event.type === 'session.input_transcript.delta' ? 'Participant' : 'Chatbot';
   transcriptFragments.push({
     speaker,
     text: event.delta,
@@ -165,26 +166,25 @@ function appendTranscript(event) {
       ? event.start_ms
       : (transcriptFragments.at(-1)?.startMs ?? 0),
   });
+
 }
 
 function buildTranscript() {
+  // Use the session timeline because transcript fragments can arrive out of order.
   const ordered = [...transcriptFragments].sort((a, b) => a.startMs - b.startMs);
   const turns = [];
-
   for (const fragment of ordered) {
     const previous = turns.at(-1);
-
     if (previous?.speaker === fragment.speaker) {
       previous.text += fragment.text;
     } else {
       turns.push({ speaker: fragment.speaker, text: fragment.text });
     }
   }
-
   return turns
     .filter(({ text }) => text.trim())
-    .map(({ speaker, text }) => `${speaker}: ${text.trim()}`)
-    .join('\n');
+    .map(({ speaker, text }) => `${speaker}: ${text.trim()}\n`)
+    .join('');
 }
 
 function onRemoteTrack(event) {
@@ -230,7 +230,10 @@ function onDataMessage({ data }) {
       meaning: 'session.started event received; not acoustic onset',
       physical_ttl: false,
     });
-    sessionTimer = setTimeout(stop, MAX_SESSION_MS);
+    if (!sessionTimer) {
+      const remaining = sessionEndsAt - Date.now();
+      sessionTimer = setTimeout(stop, Math.max(0, Math.min(remaining, MAX_SESSION_MS)));
+    }
   }
   if (event.type === 'session.closed') {
     closed = true;
@@ -297,15 +300,11 @@ async function finish(reason) {
 
   $('backup').disabled = false;
   const transcript = buildTranscript();
-  if (transcript) {
-    recordings.set('transcript', new Blob([transcript + '\n'], {
-      type: 'text/plain',
-    }));
-  }
+  if (transcript) recordings.set('transcript', new Blob([transcript], { type: 'text/plain' }));
   if (reason !== 'startup_failed' && recordings.size) {
     await uploadRecordings();
   } else {
-    pilotToken = undefined;
+    uploadToken = undefined;
     setStatus('Stopped. No audio uploaded for this run.');
     $('start').textContent = 'Reload for next run';
     $('start').disabled = false;
@@ -332,7 +331,7 @@ async function start() {
     await uploadRecordings();
     return;
   }
-  if (run) {
+  if (run || finishing) {
     location.reload();
     return;
   }
@@ -342,9 +341,9 @@ async function start() {
   }
 
   const tokenInput = $('pilot-token');
-  pilotToken = tokenInput.value.trim();
-  if (!pilotToken) {
-    setStatus('A pilot token is required.');
+  const invite = tokenInput.value.trim();
+  if (!invite) {
+    setStatus('A participant invite code is required.');
     return;
   }
 
@@ -357,10 +356,7 @@ async function start() {
       throw Error('Use a browser supporting MediaRecorder, such as current Chrome.');
     }
 
-    run = crypto.randomUUID();
-    $('location').textContent = `Run ID ${run}`;
     $('backup').disabled = false;
-    log('local.run.created', { run });
 
     mic = await navigator.mediaDevices.getUserMedia({ audio: true });
     record(mic, 'participant');
@@ -378,10 +374,16 @@ async function start() {
     await waitForIceGathering(peer);
 
     log('api.session.requested');
-    const result = await post('/session', {
-      sdp: peer.localDescription.sdp,
-    });
-    log('api.session.created', { id: result.session.id });
+    const result = await post('/session', { sdp: peer.localDescription.sdp }, invite);
+    if (typeof result.run !== 'string' || typeof result.upload_token !== 'string'
+        || !Number.isFinite(result.session_ends_at)) {
+      throw Error('The session API did not return a run or its upload permission.');
+    }
+    run = result.run;
+    uploadToken = result.upload_token;
+    sessionEndsAt = result.session_ends_at * 1000;
+    $('location').textContent = `Run ID ${run}`;
+    log('api.session.created', { id: result.session.id, run });
     await peer.setRemoteDescription({ type: 'answer', sdp: result.transport.sdp });
 
     $('stop').disabled = false;
