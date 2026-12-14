@@ -21,6 +21,7 @@ let mic;
 let run;
 let uploadToken;
 let sessionEndsAt;
+let countdownInterval;
 // Set only after session.started. The startup watchdog checks this timer.
 let sessionTimer;
 let saving = false;
@@ -225,6 +226,26 @@ function onConnectionState() {
   log('webrtc.state', { state: peer.connectionState });
   if (peer.connectionState === 'failed') finish('connection_failed');
 }
+function showSessionCountdown() {
+  const display = $('session-countdown');
+  clearInterval(countdownInterval);
+  display.hidden = false;
+
+  function update() {
+    const total = Math.max(0, Math.ceil((sessionEndsAt - Date.now()) / 1000));
+    const minutes = String(Math.floor(total / 60)).padStart(2, '0');
+    const seconds = String(total % 60).padStart(2, '0');
+    display.textContent = `Time left ${minutes}:${seconds}`;
+  }
+
+  update();
+  countdownInterval = setInterval(update, 250);
+}
+
+function hideSessionCountdown() {
+  clearInterval(countdownInterval);
+  $('session-countdown').hidden = true;
+}
 
 function onDataMessage({ data }) {
   let event;
@@ -251,6 +272,7 @@ function onDataMessage({ data }) {
       const remaining = sessionEndsAt - Date.now();
       sessionTimer = setTimeout(stop, Math.max(0, Math.min(remaining, MAX_SESSION_MS)));
     }
+    showSessionCountdown();
   }
   if (event.type === 'session.closed') {
     closed = true;
@@ -294,6 +316,7 @@ async function finish(reason) {
   finishing = true;
   clearTimeout(timeoutId);
   clearTimeout(sessionTimer);
+  hideSessionCountdown();
   $('stop').disabled = true;
   $('marker').disabled = true;
   log('local.session.finished', { reason, final_usage_confirmed: closed });
