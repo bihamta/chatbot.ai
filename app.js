@@ -58,9 +58,8 @@ function log(type, detail = {}) {
     .map((event) => `${event.browser_monotonic_ms.toFixed(1)} ${event.type}`)
     .join('\n');
 }
-
 async function post(path, data, token) {
-  const response = await fetch(API_BASE + path, {
+  const send = () => fetch(API_BASE + path, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -69,10 +68,28 @@ async function post(path, data, token) {
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(35_000),
   });
-  const result = await response.json();
-  if (!response.ok) {
-    throw Error(result.error || `Request failed (HTTP ${response.status}).`);
+
+  let response = await send();
+
+  if (
+    path === '/recordings/upload' &&
+    [500, 502, 503, 504].includes(response.status)
+  ) {
+    setStatus('Retrying upload permission…');
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    response = await send();
   }
+
+  const result = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw Error(result?.error || `Request failed (HTTP ${response.status}).`);
+  }
+
+  if (!result) {
+    throw Error('The server returned an unreadable response.');
+  }
+
   return result;
 }
 
