@@ -159,13 +159,11 @@
       <label>Pilot token
         <input type="password" id="pilot-token" autocomplete="off" spellcheck="false" required>
       </label>
-      <label>
-        <input type="checkbox" id="consent" required>
-        I agree to record this test conversation.
-      </label>
+      <input type="checkbox" id="consent" hidden>
+      <p>By selecting Agree &amp; start, I agree to record this test conversation.</p>
       <div class="controls">
         <button type="button" id="cancel" class="secondary">Cancel</button>
-        <button type="submit">Start conversation</button>
+        <button type="submit">Agree &amp; start</button>
       </div>
     </form>
   </dialog>
@@ -254,7 +252,11 @@
       start.addEventListener('click', (event) => {
         if (approvedClick || start.textContent.trim() !== 'Start') return;
         event.stopImmediatePropagation();
-        if (!dialog.open) dialog.showModal();
+        if (!dialog.open) {
+          token.value = '';
+          document.getElementById('consent').checked = false;
+          dialog.showModal();
+        }
       }, { capture: true });
 
       form.addEventListener('submit', (event) => {
@@ -268,6 +270,7 @@
           audioContext ||= new AudioContext();
           audioContext.resume().catch(() => {});
         }
+        document.getElementById('consent').checked = true;
         dialog.close();
         approvedClick = true;
         start.click();
